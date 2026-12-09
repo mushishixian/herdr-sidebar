@@ -127,6 +127,42 @@ function firstLine(text: string): string {
   return text.split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "";
 }
 
+/**
+ * Request file for the Herdr Desktop window. The ide-sidebar mod (always
+ * shown) reads it when woken with `herdr-app.exe do ide-sidebar.lineHistory`
+ * and opens the git-line-history popup itself. Same directory as the
+ * live-diff request files: $XDG_STATE_HOME/fresh-ide, else
+ * $HOME/.local/state/fresh-ide.
+ */
+function desktopRequestPath(): string | null {
+  const xdg = editor.getEnv("XDG_STATE_HOME");
+  const home = editor.getEnv("HOME");
+  const dir = xdg ? `${xdg}/fresh-ide` : home ? `${home}/.local/state/fresh-ide` : null;
+  return dir ? `${dir}/line-history-request.json` : null;
+}
+
+/**
+ * Write the selected range for the Desktop sidebar. False when there is no
+ * usable state directory or the write fails; the caller then falls back to a
+ * plain herdr popup.
+ */
+function writeDesktopRequest(filePath: string, range: { start: number; end: number }): boolean {
+  const path = desktopRequestPath();
+  if (!path) return false;
+  const payload = JSON.stringify({
+    daemon: editor.getEnv("FRESH_IDE_DAEMON") ?? null,
+    file: filePath,
+    start: range.start,
+    end: range.end,
+    ts: Date.now(),
+  });
+  try {
+    return editor.replaceFile(path, payload) || editor.writeFile(path, payload);
+  } catch {
+    return false;
+  }
+}
+
 async function git_line_history(): Promise<void> {
   try {
     const bufferId = editor.getActiveBufferId();
@@ -158,6 +194,19 @@ async function git_line_history(): Promise<void> {
     );
 
     const dir = directoryOf(filePath);
+    const where = `${basenameOf(filePath)}:${range.start === range.end ? range.start : `${range.start}-${range.end}`}`;
+
+    // Herdr Desktop first: hand the range to the ide-sidebar mod (it owns the
+    // popup there). herdr-app.exe resolves through WSL interop; when the app
+    // is closed or absent, fall back to the herdr popup below.
+    if (writeDesktopRequest(filePath, range)) {
+      const desktop = await editor.spawnProcess("herdr-app.exe", ["do", "ide-sidebar.lineHistory"], dir);
+      if (desktop.exit_code === 0) {
+        announce(`Line history: ${where}`, where);
+        return;
+      }
+    }
+
     const args = [
       "plugin", "pane", "open",
       "--plugin", HERDR_PLUGIN,
@@ -170,7 +219,6 @@ async function git_line_history(): Promise<void> {
       "--env", `HERDR_SIDEBAR_HISTORY_LINES=${range.start},${range.end}`,
     ];
 
-    const where = `${basenameOf(filePath)}:${range.start === range.end ? range.start : `${range.start}-${range.end}`}`;
     const result = await editor.spawnProcess("herdr", args, dir);
     if (result.exit_code !== 0) {
       const reason =

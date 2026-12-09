@@ -342,6 +342,10 @@ pub struct State {
     /// Restore the Search activity rather than the Explorer tree when the
     /// unified sidebar is reopened. Search shares the Explorer process.
     pub search_active: bool,
+    /// Last direction used in the merge popup: true = the current branch goes
+    /// into the picked one. Sticky so this way of working does not need a Tab
+    /// on every merge; internal UI memory, never a settings.json key.
+    pub merge_into_selected: bool,
     /// Show the hotkey chips at the bottom of the sidebar (they always
     /// live in the ⚙ Settings modal; the footer copy is opt-in).
     pub show_hotkeys: bool,
@@ -421,6 +425,7 @@ impl Default for State {
             merged: true,
             active: View::Explorer,
             search_active: false,
+            merge_into_selected: false,
             show_hotkeys: false,
             show_git_footer: true,
             confirm_delete: true,
@@ -752,6 +757,10 @@ fn internal_values(state: &State) -> Vec<(String, serde_json::Value)> {
     vec![
         ("active".into(), json!(state.active.state_name())),
         ("search_active".into(), json!(state.search_active)),
+        (
+            "merge_into_selected".into(),
+            json!(state.merge_into_selected),
+        ),
         ("font_prompt".into(), json!(state.font_prompt_done)),
     ]
 }
@@ -1234,6 +1243,10 @@ fn state_from_value(value: &serde_json::Value) -> State {
             .get("search_active")
             .and_then(|v| v.as_bool())
             .unwrap_or(default.search_active),
+        merge_into_selected: value
+            .get("merge_into_selected")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(default.merge_into_selected),
         show_hotkeys: value
             .get("hotkeys")
             .and_then(|v| v.as_bool())
@@ -1452,6 +1465,7 @@ mod tests {
             merged: true,
             active: View::SourceControl,
             search_active: true,
+            merge_into_selected: true,
             show_hotkeys: true,
             show_git_footer: false,
             confirm_delete: false,
@@ -1473,7 +1487,7 @@ mod tests {
             scm_tree_view: true,
             show_hidden: false,
         };
-        let json = "{\"merged\":true,\"active\":\"source-control\",\"search_active\":true,\"hotkeys\":true,\"git_footer\":false,\"confirm_delete\":false,\"font_prompt\":true,\"auto_open\":false,\"strict_toggle\":true,\"focus_on_open\":false,\"follow_cwd\":false,\"git_deco\":false,\"dock_right\":true,\"sidebar_width\":44,\"terminal_height\":22,\"agent_width\":96,\"colors\":\"terminal\",\"preview_placement\":\"pane\",\"custom_editor_on_click\":true,\"custom_editor_inline\":true,\"scm_tree_view\":true,\"show_hidden\":false,\"icons\":\"emoji\"}";
+        let json = "{\"merged\":true,\"active\":\"source-control\",\"search_active\":true,\"merge_into_selected\":true,\"hotkeys\":true,\"git_footer\":false,\"confirm_delete\":false,\"font_prompt\":true,\"auto_open\":false,\"strict_toggle\":true,\"focus_on_open\":false,\"follow_cwd\":false,\"git_deco\":false,\"dock_right\":true,\"sidebar_width\":44,\"terminal_height\":22,\"agent_width\":96,\"colors\":\"terminal\",\"preview_placement\":\"pane\",\"custom_editor_on_click\":true,\"custom_editor_inline\":true,\"scm_tree_view\":true,\"show_hidden\":false,\"icons\":\"emoji\"}";
         assert_eq!(parse_state(json), state);
         assert!(parse_state("\u{feff}{\"merged\":true}").merged);
         // Files written before the flag existed keep auto-open AND the git

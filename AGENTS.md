@@ -1101,7 +1101,8 @@ HACKING.md — budget time for that before promising a patched build.
 - **`settings.json` is the one user-settings file** (split from `state.json`, 2026-11). Its path
   is `<state dir>/settings.json`, pretty-printed (two-space indent, one key per line, the canonical
   order `state::USER_KEYS`), and it is the file a person edits. `state.json` keeps only INTERNAL
-  state: `active`, `search_active`, `font_prompt`. `ai.json` and `editor-command.txt` are unchanged.
+  state: `active`, `search_active`, `merge_into_selected`, `font_prompt`. `ai.json` and
+  `editor-command.txt` are unchanged.
   - **Resolution** (`state::load_state`): defaults ← state.json (legacy files still carry user keys)
     ← every user key of a VALID settings.json. A settings key wins, a missing key falls back to
     state.json, then to the default. `settings_file::settings_snapshot` caches the parse keyed by
@@ -1877,7 +1878,9 @@ message says so.
   **Tab in the merge popup flips the direction** (user-requested): the current branch goes into
   the picked one. That needs a checkout first, so remote-tracking refs are filtered out and
   `Git::merge_into_branch` checks the target out and leaves the user ON it (conflicts are
-  resolved/aborted there); the popup title and footer name the active direction.
+  resolved/aborted there); the popup title and footer name the active direction. The direction
+  is STICKY: `state.json`'s internal `merge_into_selected` key (not settings.json, and only
+  read when the op is merge), so the next popup opens the way the last one was left.
 - **A moved branch is detected by reading the git dir, never by polling git.** The branch
   popups are separate processes, so they cannot tell the sidebar; `Git::head_signature` is a
   string the views compare, built from three small file reads (and it resolves a worktree's

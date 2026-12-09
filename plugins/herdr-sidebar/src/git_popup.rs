@@ -209,7 +209,9 @@ pub fn run(flag: Option<&str>) -> io::Result<()> {
     }
     crate::ui::set_color_theme(crate::state::load_state().color_theme);
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut app = App::new(op, Git::discover(&cwd));
+    // The merge popup reopens in the direction it was last left in.
+    let merge_into_selected = op == Op::Merge && crate::state::load_state().merge_into_selected;
+    let mut app = App::new(op, Git::discover(&cwd), merge_into_selected);
 
     crossterm::style::force_color_output(true);
     let mut terminal = ratatui::init();
@@ -293,10 +295,10 @@ struct App {
 }
 
 impl App {
-    fn new(op: Op, git: Result<Git, String>) -> App {
+    fn new(op: Op, git: Result<Git, String>, merge_into_selected: bool) -> App {
         let mut app = App {
             op,
-            merge_into_selected: false,
+            merge_into_selected: merge_into_selected && op == Op::Merge,
             git: None,
             current: None,
             branches: Vec::new(),
@@ -392,12 +394,19 @@ impl App {
                 .filter(|b| !(self.op == Op::Merge && b.current))
                 // Merging current into a branch requires checking that branch
                 // out, so a remote-tracking ref cannot be a target.
-                .filter(|b| !(self.op == Op::Merge && self.merge_into_selected && b.remote))
+                .filter(|b| !(self.reverse_merge() && b.remote))
                 .filter(|b| query.is_empty() || b.name.to_lowercase().contains(&query))
                 .cloned()
                 .map(Row::Branch),
         );
         rows
+    }
+
+    /// The merge popup's reverse direction: the current branch goes into the
+    /// picked one. Every screen that must say which way the merge runs reads
+    /// this, so the title, prompt, footer and result cannot drift apart.
+    fn reverse_merge(&self) -> bool {
+        self.op == Op::Merge && self.merge_into_selected
     }
 
     // ── input ───────────────────────────────────────────────────────────
@@ -673,15 +682,29 @@ impl App {
     /// The summary / conflict screen both merge directions share. `from` is the
     /// branch whose commits go in, `into` the branch that gains them.
     fn finish_merge(&mut self, from: &str, into: &str, outcome: Result<MergeOutcome, String>) {
+        let reverse = self.reverse_merge();
         match outcome {
             Ok(MergeOutcome::Done(summary)) => {
+                // Reverse success is blue with ⇄ instead of green with ✓: the
+                // confirmation itself says which direction ran, even if the
+                // popup closes before the reader gets to the wording.
+                let (mark, color) = if reverse {
+                    ("⇄", palette().accent)
+                } else {
+                    ("✓", palette().added)
+                };
                 let mut lines = vec![Line::from(Span::styled(
-                    format!("✓ Merged {from} into {into}"),
-                    Style::default()
-                        .fg(palette().added)
-                        .add_modifier(Modifier::BOLD),
+                    format!("{mark} Merged {from} into {into}"),
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
                 ))];
                 lines.push(Line::default());
+                if reverse {
+                    lines.push(Line::from(Span::styled(
+                        format!("You are now on {into}."),
+                        Style::default().add_modifier(Modifier::DIM),
+                    )));
+                    lines.push(Line::default());
+                }
                 lines.extend(summary.lines().map(|line| Line::from(line.to_string())));
                 self.toast = Some(("Merged".into(), format!("{from} → {into}")));
                 self.auto_close = Some(Instant::now() + MERGE_RESULT_DWELL);
@@ -690,7 +713,8 @@ impl App {
             Ok(MergeOutcome::Conflicts(files)) => {
                 let mut lines = vec![Line::from(Span::styled(
                     format!(
-                        "Merging {from} into {into} stopped with {} conflicted file{}:",
+                        "{}Merging {from} into {into} stopped with {} conflicted file{}:",
+                        if reverse { "⇄ " } else { "" },
                         files.len(),
                         if files.len() == 1 { "" } else { "s" }
                     ),
@@ -724,6 +748,13 @@ impl App {
     /// reverse direction because they cannot be checked out and merged into.
     fn toggle_merge_direction(&mut self) {
         self.merge_into_selected = !self.merge_into_selected;
+        // Sticky across popups. A test run must not rewrite the developer's
+        // state.json, so the side effect is stubbed there (same rule as the
+        // clipboard in copy_input).
+        #[cfg(not(test))]
+        crate::state::update_state(|state| {
+            state.merge_into_selected = self.merge_into_selected;
+        });
         self.error = None;
         self.selected = self.selected.min(self.rows().len().saturating_sub(1));
     }
@@ -768,12 +799,22 @@ impl App {
         let width = usize::from(area.width);
         let accent = Style::default().fg(palette().accent);
         let dim = Style::default().add_modifier(Modifier::DIM);
+        let reverse_merge = self.reverse_merge();
+        // Reverse merges get the warning color (title, prompt and footer) so
+        // the direction is obvious at a glance, not just in the wording.
+        let direction = if reverse_merge {
+            Style::default()
+                .fg(palette().warning)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            accent.add_modifier(Modifier::BOLD)
+        };
 
         let title = match self.op {
             Op::Switch => "Switch branch",
             Op::New => "New branch",
             Op::Rename => "Rename branch",
-            Op::Merge if self.merge_into_selected => "Merge current into selected branch",
+            Op::Merge if reverse_merge => "⇄ Merge current → selected branch",
             Op::Merge => "Merge into current branch",
             Op::History => "Line history",
         };
@@ -784,11 +825,11 @@ impl App {
         let repo = self.git.as_ref().map(|git| git.name()).unwrap_or_default();
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled(format!(" {title}"), accent.add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {title}"), direction),
                 Span::styled(
                     truncate_to(
                         format!("  {repo} · {on}"),
-                        width.saturating_sub(title.len() + 2),
+                        width.saturating_sub(Span::raw(title).width() + 2),
                     ),
                     dim,
                 ),
@@ -831,11 +872,12 @@ impl App {
         let prompt = match self.op {
             Op::Rename => " new name › ",
             Op::New => " new branch name › ",
+            Op::Merge if reverse_merge => " target branch › ",
             _ => " › ",
         };
         let room = width.saturating_sub(prompt.len() + 2);
         let mut input = vec![
-            Span::styled(prompt, accent),
+            Span::styled(prompt, direction),
             Span::styled(
                 input_tail(&self.input, room),
                 if self.select_all.armed() {
@@ -847,10 +889,10 @@ impl App {
             Span::styled("█", dim),
         ];
         if self.input.is_empty() && !matches!(self.op, Op::Rename | Op::New) {
-            let placeholder = if self.op == Op::Switch {
-                "type to filter, or a new branch name"
-            } else {
-                "type to filter branches"
+            let placeholder = match self.op {
+                Op::Switch => "type to filter, or a new branch name",
+                Op::Merge if reverse_merge => "type to filter target branches",
+                _ => "type to filter branches",
             };
             input.push(Span::styled(format!(" {placeholder}"), dim));
         }
@@ -861,6 +903,9 @@ impl App {
 
         let hint = match self.op {
             Op::Switch => " ↑↓ select · ⏎ switch · esc cancel",
+            Op::Merge if reverse_merge => {
+                " ⇄ current → selected · ⏎ merge · tab flips back · esc cancel"
+            }
             Op::Merge => " ↑↓ select · ⏎ merge · tab direction · esc cancel",
             Op::Rename => " ⏎ rename · ctrl+a select · ctrl+c copy · esc cancel",
             Op::New => " ⏎ create and switch · ctrl+c copy · esc cancel",
@@ -879,7 +924,7 @@ impl App {
                 truncate_to(format!(" {error}"), width),
                 Style::default().fg(palette().deleted),
             ),
-            (None, None) => Span::styled(hint, dim),
+            (None, None) => Span::styled(hint, if reverse_merge { direction } else { dim }),
         };
         frame.render_widget(Paragraph::new(footer_line), footer);
 
@@ -1553,7 +1598,7 @@ mod tests {
     }
 
     fn app(op: Op) -> App {
-        let mut app = App::new(op, Err("no repo".into()));
+        let mut app = App::new(op, Err("no repo".into()), false);
         app.screen = Screen::Edit;
         app.current = Some("main".into());
         app.branches = vec![
@@ -1679,6 +1724,33 @@ mod tests {
         assert_eq!(merge.rows().len(), 3);
     }
 
+    /// The last direction is sticky: opening the merge popup with the stored
+    /// flag starts reversed, and the flag never leaks into another op.
+    #[test]
+    fn merge_popup_opens_in_the_last_used_direction() {
+        let mut merge = App::new(Op::Merge, Err("no repo".into()), true);
+        assert!(merge.merge_into_selected);
+        merge.screen = Screen::Edit;
+        merge.current = Some("main".into());
+        merge.branches = vec![
+            branch("main", true, false),
+            branch("release", false, false),
+            branch("origin/release", false, true),
+        ];
+        let names: Vec<String> = merge
+            .rows()
+            .into_iter()
+            .map(|row| match row {
+                Row::Branch(b) => b.name,
+                Row::Create(name) => format!("create {name}"),
+            })
+            .collect();
+        assert_eq!(names, ["release"], "opens as a reverse merge");
+
+        let switch = App::new(Op::Switch, Err("no repo".into()), true);
+        assert!(!switch.merge_into_selected, "only merge uses the flag");
+    }
+
     #[test]
     fn merge_title_and_hint_name_the_direction() {
         use ratatui::Terminal;
@@ -1702,11 +1774,52 @@ mod tests {
 
         merge.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         let text = screen(&mut merge);
-        assert!(
-            text.contains("Merge current into selected branch"),
-            "{text}"
+        assert!(text.contains("⇄ Merge current → selected branch"), "{text}");
+        assert!(text.contains("target branch"), "{text}");
+        assert!(text.contains("tab flips back"), "{text}");
+    }
+
+    /// The confirmation is what a reader sees if the popup closes before the
+    /// wording registers: reverse merges carry ⇄ and say where HEAD landed.
+    #[test]
+    fn reverse_merge_confirmation_is_marked_and_names_the_new_branch() {
+        let text = |lines: &[Line<'static>]| -> Vec<String> {
+            lines
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect()
+                })
+                .collect()
+        };
+
+        let mut merge = app(Op::Merge);
+        merge.merge_into_selected = true;
+        merge.finish_merge(
+            "main",
+            "release",
+            Ok(MergeOutcome::Done("Fast-forward".into())),
         );
-        assert!(text.contains("tab direction"), "{text}");
+        let Screen::Message { lines, conflicts } = &merge.screen else {
+            panic!("expected a result screen");
+        };
+        assert!(!conflicts);
+        let lines = text(lines);
+        assert_eq!(lines[0], "⇄ Merged main into release");
+        assert!(
+            lines.iter().any(|line| line == "You are now on release."),
+            "{lines:?}"
+        );
+        assert!(merge.auto_close.is_some());
+
+        let mut forward = app(Op::Merge);
+        forward.finish_merge("release", "main", Ok(MergeOutcome::Done(String::new())));
+        let Screen::Message { lines, .. } = &forward.screen else {
+            panic!("expected a result screen");
+        };
+        assert_eq!(text(lines)[0], "✓ Merged release into main");
     }
 
     #[test]

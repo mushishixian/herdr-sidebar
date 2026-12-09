@@ -448,7 +448,15 @@ mod tests {
         let state_json = std::fs::read_to_string(dir.join("state.json")).unwrap();
         let mut internal = keys_of(&state_json);
         internal.sort();
-        assert_eq!(internal, ["active", "font_prompt", "search_active"]);
+        assert_eq!(
+            internal,
+            [
+                "active",
+                "font_prompt",
+                "merge_into_selected",
+                "search_active"
+            ]
+        );
         // The effective state is unchanged by the move.
         let loaded = load_state();
         assert_eq!(loaded.color_theme, ColorTheme::Terminal);
